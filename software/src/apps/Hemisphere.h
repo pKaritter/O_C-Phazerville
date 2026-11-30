@@ -371,6 +371,7 @@ public:
     };
 
     void StoreToPreset(int id, bool skip_eeprom = false) {
+      if (id < 0 || id >= HEM_NR_OF_PRESETS) return;
 #ifdef __IMXRT1062__
         uint16_t preset_key = id << 9;
 
@@ -479,6 +480,8 @@ public:
         preset_id = id;
     }
     void LoadFromPreset(int id) {
+      if (id < 0 || id >= HEM_NR_OF_PRESETS) return;
+
         preset_id = id;
 #ifdef __IMXRT1062__
         // T4.x uses a LittleFS file via PhzConfig
@@ -685,43 +688,7 @@ public:
         next_applet[h] = index;
     }
 
-    template <typename T1>
-    void ProcessMIDI(T1 &device) {
-        HS::IOFrame &f = HS::frame;
-        int load_slot = -1;
-
-        while (timeout < 60 && device.read()) {
-            const uint8_t message = device.getType();
-            const uint8_t data1 = device.getData1();
-            const uint8_t data2 = device.getData2();
-
-            if (message == usbMIDI.SystemExclusive) {
-                ReceiveManagerSysEx();
-                continue;
-            }
-
-            if (message == usbMIDI.ProgramChange
-            && (device.getChannel() == f.MIDIState.pc_channel || f.MIDIState.pc_channel == f.MIDIState.PC_OMNI)) {
-                load_slot = device.getData1();
-                //continue;
-            }
-
-            f.MIDIState.ProcessMIDIMsg({device.getChannel(), message, data1, data2});
-        }
-        if (load_slot >= 0 && load_slot < HEM_NR_OF_PRESETS) {
-            QueuePresetLoad(load_slot);
-        }
-    }
-
-    void mainloop() {
-        timeout = 0;
-        // top-level MIDI-to-CV handling - alters frame outputs
-        ProcessMIDI(usbMIDI);
-    }
-
     void Controller() {
-        // Clock duties are now called from BaseController, before frame Load
-
         // this might be triggered by the internal clock...
         if (jump_trig_.Clock() && !HS::clock_m.auto_reset) {
           JumpToNextPreset();
@@ -743,8 +710,6 @@ public:
 
             HS::get_applet(index, h)->Controller();
         }
-        HS::clock_m.auto_reset = false;
-
         HemisphereApplet::ProcessCursors();
     }
 
@@ -1148,8 +1113,6 @@ private:
     int zoom_cursor; // 0=select; 1,2=trigmap; 3,4=cvmap; 5,6=outmode
     uint32_t click_tick; // Measure time between clicks for double-click
     int first_click; // The first button pushed of a double-click set, to see if the same one is pressed
-
-    elapsedMicros timeout = 0;
 
     // State machine
     enum HEMView {
@@ -1677,7 +1640,6 @@ void AppHemisphere::HandleAppEvent(OC::AppEvent event) {
 }
 
 void AppHemisphere::Loop() {
-    mainloop();
 }
 
 void AppHemisphere::DrawMenu() const {
@@ -1709,6 +1671,11 @@ void AppHemisphere::DrawDebugInfo() const {
 
 void AppHemisphere::HandleButtonEvent(const UI::Event &event) {
     switch (event.type) {
+      case UI::EVENT_MISC:
+        if (event.control == UI::MISC_PRESET_LOAD) QueuePresetLoad(event.value);
+        if (event.control == UI::MISC_PRESET_SAVE) StoreToPreset(event.value);
+        break;
+
       case UI::EVENT_BUTTON_DOWN:
         if (event.control == OC::CONTROL_BUTTON_M) {
             ToggleClockRun();

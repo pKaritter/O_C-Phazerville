@@ -54,10 +54,12 @@ public:
   void Init() {
     for (size_t slot = 0; slot < Slots; slot++) {
       if (IsStereo(slot)) {
+        get_selected_stereo_applet(slot).SetChannels(STEREO);
         get_selected_stereo_applet(slot).BaseStart(LEFT_HEMISPHERE);
         ForEachSide(side) ConnectStereoToNext(side, slot);
       } else {
         ForEachSide(side) {
+          get_selected_mono_applet(side, slot).SetChannels(MONO);
           get_selected_mono_applet(side, slot).BaseStart(side);
           ConnectMonoToNext(side, slot);
         }
@@ -100,12 +102,23 @@ public:
       AudioInterrupts(); // force usage refresh
       last_stats_update = 0;
       mem_percent = static_cast<int16_t>(
-        100 * static_cast<float>(AudioMemoryUsageMax())
+        100 * static_cast<float>(AudioMemoryUsageMax_F32())
         / OC::AudioIO::AUDIO_MEMORY
       );
       cpu_percent = static_cast<int16_t>(AudioProcessorUsageMax());
       AudioProcessorUsageMaxReset();
-      AudioMemoryUsageMaxReset();
+      AudioMemoryUsageMaxReset_F32();
+    }
+  }
+
+  void OnMIDIMessage(const HS::MIDIMessage &msg) {
+    for (size_t i = 0; i < Slots; i++) {
+      if (IsStereo(i)) {
+        get_selected_stereo_applet(i).OnMIDIMessage(msg);
+      } else {
+        get_selected_mono_applet(LEFT_HEMISPHERE, i).OnMIDIMessage(msg);
+        get_selected_mono_applet(RIGHT_HEMISPHERE, i).OnMIDIMessage(msg);
+      }
     }
   }
 
@@ -204,6 +217,7 @@ public:
 
   void SwapMonoStereo(int c) {
     if (IsStereo(c)) {
+      get_selected_stereo_applet(c).SetChannels(STEREO);
       get_selected_stereo_applet(c).BaseStart(HEM_SIDE(LEFT_HEMISPHERE + AUDIO_SLOT_L));
       ForEachSide(side) {
         get_selected_mono_applet(side, c).Disconnect();
@@ -215,6 +229,7 @@ public:
       get_selected_stereo_applet(c).Disconnect();
       get_selected_stereo_applet(c).Unload();
       ForEachSide(side) {
+        get_selected_mono_applet(side, c).SetChannels(MONO);
         get_selected_mono_applet(side, c).BaseStart(HEM_SIDE(side + AUDIO_SLOT_L));
         ConnectMonoToNext(side, c);
         if (c > 0) ConnectSlotToNext(side, c - 1);
@@ -223,23 +238,20 @@ public:
   }
 
   void HandleEncoderButtonEvent(const UI::Event& event) {
-    if (event.mask == (OC::CONTROL_BUTTON_L | OC::CONTROL_BUTTON_R)) {
-      // check ready_for_press to suppress double events on button combos
-      if (cursor[0] == cursor[1] && ready_for_press) {
+    if ((event.type == UI::EVENT_BUTTON_DOWN) &&
+        event.mask == (OC::CONTROL_BUTTON_L | OC::CONTROL_BUTTON_R)) {
+      if (cursor[0] == cursor[1]) {
         int c = cursor[0];
         stereo ^= 1 << c;
 
         SwapMonoStereo(c);
       }
       // Prevent press detection when doing a button combo
-      ready_for_press = false;
-    } else if (event.type == UI::EVENT_BUTTON_PRESS && ready_for_press) {
-      if (event.control == OC::CONTROL_BUTTON_L)
-        HandleEncoderPress(LEFT_HEMISPHERE);
-      if (event.control == OC::CONTROL_BUTTON_R)
-        HandleEncoderPress(RIGHT_HEMISPHERE);
-    } else if (event.type == UI::EVENT_BUTTON_DOWN) {
-      ready_for_press = true;
+      event.IgnoreRelease();
+    }
+    if (event.type == UI::EVENT_BUTTON_PRESS) {
+      if (event.control == OC::CONTROL_BUTTON_L) HandleEncoderPress(LEFT_HEMISPHERE);
+      if (event.control == OC::CONTROL_BUTTON_R) HandleEncoderPress(RIGHT_HEMISPHERE);
     }
   }
 
@@ -272,6 +284,7 @@ public:
     get_selected_stereo_applet(slot).Unload();
     sel = ix;
     auto& app = get_selected_stereo_applet(slot);
+    app.SetChannels(STEREO);
     app.BaseStart(HEM_SIDE(side + AUDIO_SLOT_L));
     ForEachSide(side) ConnectStereoToNext(side, slot);
     if (slot > 0) {
@@ -286,6 +299,7 @@ public:
     get_selected_mono_applet(side, slot).Unload();
     sel = ix;
     auto& app = get_selected_mono_applet(side, slot);
+    app.SetChannels(MONO);
     app.BaseStart(HEM_SIDE(side + AUDIO_SLOT_L));
     ConnectMonoToNext(side, slot);
     if (slot > 0) ConnectSlotToNext(side, slot - 1);
@@ -298,16 +312,10 @@ public:
   }
 
   void HandleEncoderEvent(const UI::Event& event) {
-    int dir = event.value;
-    if (event.mask & (OC::CONTROL_BUTTON_L | OC::CONTROL_BUTTON_R)) {
-      // push-and-turn for coarse adjustments
-      dir *= 10;
-      OC::ui.SetButtonIgnoreMask();
-    }
     if (event.control == OC::CONTROL_ENCODER_L)
-      HandleEncoderEvent(LEFT_HEMISPHERE, dir);
+      HandleEncoderEvent(LEFT_HEMISPHERE, event.value);
     if (event.control == OC::CONTROL_ENCODER_R)
-      HandleEncoderEvent(RIGHT_HEMISPHERE, dir);
+      HandleEncoderEvent(RIGHT_HEMISPHERE, event.value);
   }
 
   void HandleEncoderEvent(HEM_SIDE side, int dir) {
@@ -339,39 +347,39 @@ public:
   }
 
   void ConnectMonoToNext(HEM_SIDE side, size_t slot) {
-    AudioStream* stream = get_selected_mono_applet(side, slot).OutputStream();
-    AudioConnection& conn = conns[side][slot];
+    AudioStream_F32& stream = get_selected_mono_applet(side, slot).OutputF32();
+    AudioConnection_F32& conn = conns[side][slot];
     conn.disconnect();
     if (slot + 1 < Slots && !IsStereo(slot + 1)) {
       conn.connect(
-        *stream, 0, *get_selected_mono_applet(side, slot + 1).InputStream(), 0
+        stream, 0, get_selected_mono_applet(side, slot + 1).InputF32(), 0
       );
     } else {
-      AudioStream* next_stream = slot + 1 < Slots
-        ? get_selected_stereo_applet(slot + 1).InputStream()
-        : &OC::AudioIO::OutputStream();
-      conn.connect(*stream, 0, *next_stream, side);
+      AudioStream_F32& next_stream = slot + 1 < Slots
+        ? get_selected_stereo_applet(slot + 1).InputF32()
+        : OC::AudioIO::OutputStream();
+      conn.connect(stream, 0, next_stream, side);
     }
     peak_conns[side][slot + 1].disconnect();
-    peak_conns[side][slot + 1].connect(*stream, 0, peaks[side][slot + 1], 0);
+    peak_conns[side][slot + 1].connect(stream, 0, peaks[side][slot + 1], 0);
   }
 
   void ConnectStereoToNext(HEM_SIDE side, size_t slot) {
-    AudioStream* stream = get_selected_stereo_applet(slot).OutputStream();
-    AudioConnection& conn = conns[side][slot];
+    AudioStream_F32& stream = get_selected_stereo_applet(slot).OutputF32();
+    AudioConnection_F32& conn = conns[side][slot];
     conn.disconnect();
     if (slot + 1 < Slots && !IsStereo(slot + 1)) {
-      AudioStream* next_stream
-        = get_selected_mono_applet(side, slot + 1).InputStream();
-      conn.connect(*stream, side, *next_stream, 0);
+      AudioStream_F32& next_stream
+        = get_selected_mono_applet(side, slot + 1).InputF32();
+      conn.connect(stream, side, next_stream, 0);
     } else {
-      AudioStream* next_stream = slot + 1 < Slots
-        ? get_selected_stereo_applet(slot + 1).InputStream()
-        : &OC::AudioIO::OutputStream();
-      conn.connect(*stream, side, *next_stream, side);
+      AudioStream_F32& next_stream = slot + 1 < Slots
+        ? get_selected_stereo_applet(slot + 1).InputF32()
+        : OC::AudioIO::OutputStream();
+      conn.connect(stream, side, next_stream, side);
     }
     peak_conns[side][slot + 1].disconnect();
-    peak_conns[side][slot + 1].connect(*stream, side, peaks[side][slot + 1], 0);
+    peak_conns[side][slot + 1].connect(stream, side, peaks[side][slot + 1], 0);
   }
 
   // 3 bits, cannot be 0
@@ -534,12 +542,11 @@ private:
   array<array<int, Slots>, 2> selected_mono_applets;
   array<int, Slots> selected_stereo_applets;
 
-  array<array<AudioConnection, Slots + 1>, 2> conns;
-  array<array<AudioAnalyzePeak, Slots + 1>, 2> peaks;
-  array<array<AudioConnection, Slots + 1>, 2> peak_conns;
+  array<array<AudioConnection_F32, Slots + 1>, 2> conns;
+  array<array<AudioAnalyzePeakF32, Slots + 1>, 2> peaks;
+  array<array<AudioConnection_F32, Slots + 1>, 2> peak_conns;
   array<array<float, Slots + 1>, 2> lpf_peak_db;
 
-  bool ready_for_press = false;
   size_t total, user, free;
 
   uint32_t last_update = 0;
@@ -569,8 +576,7 @@ private:
   // candidate applet for each side, referenced by index into applets arrays
   int candidate[2];
 
-  PassthruApplet<MONO> dummy_mono;
-  PassthruApplet<STEREO> dummy_stereo;
+  PassthruApplet dummy_passthru;
 
   HemisphereAudioApplet& get_mono_applet(
     HEM_SIDE side, size_t slot, size_t ix
@@ -583,7 +589,7 @@ private:
       ++counter;
       SERIAL_PRINTLN("nullptr from mono_applets - side: %u slot: %u ix: %u", side, slot, ix);
     }
-    return dummy_mono;
+    return dummy_passthru;
   }
 
   HemisphereAudioApplet& get_stereo_applet(size_t slot, size_t ix) {
@@ -595,7 +601,7 @@ private:
       ++counter;
       SERIAL_PRINTLN("nullptr from stereo_applets - slot: %u ix: %u", slot, ix);
     }
-    return dummy_stereo;
+    return dummy_passthru;
   }
 
   HemisphereAudioApplet& get_selected_mono_applet(HEM_SIDE side, size_t slot) {
@@ -677,7 +683,7 @@ private:
   }
 
   int peak_width(HEM_SIDE side, int slot) {
-    AudioAnalyzePeak& p = peaks[side][slot];
+    AudioAnalyzePeakF32& p = peaks[side][slot];
     float& db = lpf_peak_db[side][slot];
     if (p.available()) {
       ONE_POLE(db, scalarToDb(p.read()), 0.25f);

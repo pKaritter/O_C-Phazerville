@@ -27,6 +27,7 @@ namespace HS {
   const char* error_text = nullptr;
 
   int preset_id = -1;
+  int audio_preset_id = -1;
 
   int q_edit = 0; // edit cursor for quantizer popup, 0 = not editing
   uint8_t qview = 0; // which quantizer's setting is shown in popup
@@ -119,7 +120,7 @@ namespace HS {
       trigmap[i].SetGateInput(i % 4);
       trigmap[i].Reset(true);
       cvmap[i].SetInput(i);
-      cvmap[i].attenuversion = 60;
+      cvmap[i].SetAtten(60);
       frame.output_slew[i] = 0;
       frame.output_atten[i] = 60;
       frame.clockoutskip[i] = 0;
